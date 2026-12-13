@@ -1,0 +1,7 @@
+{
+  "name": "context-fold",
+  "version": "0.1.0",
+  "description": "Folds a Claude Code session into an append-only checkpoint on the plugin's own trigger, with no summarizer.",
+  "author": { "name": "Bayember" },
+  "license": "MIT"
+}
