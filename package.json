@@ -1,8 +1,9 @@
 {
   "name": "@bayember/context-fold",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "Folds a Claude Code session into an append-only checkpoint on the plugin's own trigger, with no summarizer.",
+  "license": "MIT",
   "scripts": {
     "test": "node --test hooks/fold.test.mjs hooks/guard.test.mjs hooks/register.test.mjs"
   },

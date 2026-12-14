@@ -1,34 +1,39 @@
-// One source for the plugin's limits: pure numbers and pure functions only, no I/O and no env
-// reads, so the `node --test` suite can import it directly from the plugin root.
+// One source for both context-fold lanes' limits (ST-95): pure numbers and pure functions only,
+// no I/O and no env reads, so either lane's `node --test` suite can import it directly. The
+// Claude Code plugin directory is what the CC lane installs and tests, so the shared file lives at
+// its root and the OpenCode lane imports it from there (`context-fold-pure.mjs`). No lane keeps
+// its own copy of a number or a guard.
 //
-// Folded text has exactly one limit: `foldOutputPct` percent of the fold input, and it is
-// log-only. A fold that crosses it still writes its complete body, byte for byte: no retry, no
-// rewrite, no checkpoint change. The four numbers below are carried mechanics, not limits on what
-// the model may write: the word and block values are silent guards, never applied to a fold.
+// Folded text has exactly one limit (operator, 2026-12-09): `foldOutputPct` percent of the fold
+// input, and it is log-only. A fold that crosses it still writes its complete body, byte for byte:
+// no retry, no rewrite, no checkpoint change. The four numbers below are carried mechanics, not
+// limits on what the model may write (ST-95): the word and block values are silent guards, kept so
+// both lanes share one copy but never applied to a fold.
 
 /** Fold when the context has grown this many tokens since the last fold's post-fold context.
- *  Mechanism: the trigger. 40k is the best arm measured in our own runs: a fork fold came out
- *  ~22% below native compaction and ~10% below an 80k trigger in input units (1.17M vs 1.50M /
- *  1.30M), context peak 75k vs 91k, 20/20 recall. No 20k arm was run. */
+ *  Mechanism: the trigger. 40k is the best arm measured so far (ST-135/ST-137 lab, 2026-12-11):
+ *  fork fold ~22% below native and ~10% below 80k in input-units (1.17M vs 1.50M / 1.30M), ctx
+ *  peak 75k vs 91k, 20/20 recall. The OpenCode lab (ST-143) ran at 40k too. No 20k arm or sweep. */
 export const foldAt = 40000
-/** Narrative word guard, SILENT: the 300-word mechanic stays as a guard but is never cut. It is
- *  not a second folded-text limit; the one reported limit is the 15% char ratio. */
+/** Narrative word guard, SILENT (ST-95): the 300-word mechanic stays as a guard but is never cut.
+ *  It is not a second folded-text limit; the one reported limit is the 15% char ratio. */
 export const narrativeWordGuard = 300
-/** Block character mechanic, SILENT: kept in the one config. The active block cap is
- *  `foldLimitChars` (derived from 15%), never this fixed value. */
+/** Block character mechanic, SILENT (ST-95): retained in the one config for both lanes. The active
+ *  block cap is `foldLimitChars` (derived from 15%), never this fixed value. */
 export const blockChars = 2000
-/** What one fold call may carry: rendered span + prompt, in tokens. Transport only — a span over
- *  it is split into ordered chunks by `spanChunks`, never clipped. A floor, since Claude Code
- *  cannot read its model's window and every Claude window clears this. No answer cap is sent, so
- *  no separate answer-room number is reserved. */
+/** What one fold call may carry: rendered span + prompt, in tokens (W-1248). Transport only — a
+ *  span over it is split into ordered chunks by `spanChunks`, never clipped. Shared floor for both
+ *  lanes: Claude Code cannot read its model's window and every Claude window clears this; the
+ *  OpenCode lane replaces it with the model's own `limit.context` when the harness exposes one.
+ *  No answer cap is sent (W-1246), so no separate answer-room number is reserved. */
 export const foldContextTokens = 200000
 
 /** The one limit on folded text: a folded body at or over this percentage of the fold input is
  *  reported once, and nothing else happens. */
 export const foldOutputPct = 15
 
-/** The retained word guard, SILENT: it measures the 300-word mechanic but no fold applies its
- *  truncated result — the complete narrative is written, and only the 15% ratio is reported. */
+/** The retained word guard, SILENT (ST-95): it measures the 300-word mechanic but no fold applies
+ *  its truncated result — the complete narrative is written, and only the 15% ratio is reported. */
 export function limitWords(text, max = narrativeWordGuard) {
   let words = 0
   let out = ''
@@ -72,9 +77,9 @@ const positive = (value, fallback) => {
   return Number.isFinite(n) && n > 0 ? n : fallback
 }
 
-/** One fold call's cost for a rendered span: prompt template plus span at chars/4 (the estimator
- *  used for a span). No output cap is sent to the fold model, so there is no answer-room number to
- *  add here. */
+/** One fold call's cost for a rendered span: prompt template plus span at chars/4 (the
+ *  estimator both lanes already use for a span). No output cap is sent to the fold model (W-1246),
+ *  so there is no answer-room number to add here. */
 const foldCallTokens = (templateChars, spanChars) => Math.ceil((templateChars + spanChars) / 4)
 
 /** The whole span as the fold prompt sees it, cut at message boundaries only: consecutive

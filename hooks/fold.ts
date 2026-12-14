@@ -3,15 +3,18 @@
 // A fold is one assistant-carried block of text that replaces the turns it covers. The
 // checkpoint file is append-only: a new block is added to the end and earlier blocks are
 // never rewritten, so the prefix of the conversation stays byte-identical and its prompt
-// cache keeps hitting.
+// cache keeps hitting (W-1221).
 //
-// The block is written by a model: `$.model.complete` on the fold span with the plugin's one
-// prompt template. This module only renders the span, builds the prompt and caps a block at the
-// one fold limit. The block body is the model's record, written whole and copied from nothing: a
-// line inside a tool result can never become part of the checkpoint. The limits live beside this
-// file, in `../fold-limits.mjs`.
+// The block is written by a model: `$.model.complete` on the fold span with the same prompt the
+// OpenCode fold sends (foldsumb, operator 2026-12-09). This module only renders the span, passes the
+// prompt and caps a block at the one fold limit. The block body is the model's record, written
+// whole and copied from nothing: a line inside a tool result can never become part of the
+// checkpoint. The limits live in `./fold-limits.mjs` and the prompt in `./fold-prompt.mjs`, both shared
+// with the OpenCode lane (ST-95, ST-217).
 
-import { foldAt, foldLimitChars } from '../fold-limits.mjs'
+import { foldAt, foldLimitChars } from './fold-limits.mjs'
+
+export { foldPrompt, forkFoldPrompt } from './fold-prompt.mjs'
 
 export {
   blockChars,
@@ -23,7 +26,7 @@ export {
   limitWords,
   narrativeWordGuard,
   spanChunks,
-} from '../fold-limits.mjs'
+} from './fold-limits.mjs'
 
 export type FoldToolUse = { tool_use_id?: string; tool?: string; input?: unknown }
 export type FoldToolResult = { tool_use_id?: string; text?: string; isError?: boolean }
@@ -36,7 +39,7 @@ export type FoldMessage = {
 
 /** The fold call's timeout. No output cap is sent: a long answer is written whole. */
 export const FOLD_TIMEOUT_MS = 60000
-/** The trigger in tokens, when `MIRA_FOLD_AT` is unset; one number for both lanes. */
+/** The trigger in tokens when the deployment's threshold env is unset; one number for both lanes. */
 export const FOLD_AT = foldAt
 
 const HEADER = /^## Fold \d+\b/
@@ -62,7 +65,7 @@ export const blockRun = (messages: FoldMessage[]): number => {
 
 /** The messages no fold has seen yet: everything after message 0 and the blocks. */
 /** The user turn the plugin submits right after a fold: its call ends the cache entry at the
- *  records, so the next fold reads them. */
+ *  records, so the next fold reads them (ST-135 anchor test). */
 export const FOLD_ANCHOR = 'Fold checkpoint. Reply with the single word: ok'
 
 /** How many leading messages stay byte for byte. An anchor counts only right after a fold block
@@ -132,42 +135,10 @@ export const spanText = (messages: FoldMessage[]): string => {
   return lines.join('\n\n')
 }
 
-/** The whole span as the fold prompt sees it: every message, original order, nothing cut.
- *  A span over the fold model's window is split into ordered chunks by `spanChunks`, which uses
- *  this as its renderer. */
+/** The whole span as the fold prompt sees it: every message, original order, nothing cut
+ *  (W-1248). A span over the fold model's window is split into ordered chunks by `spanChunks`,
+ *  which uses this as its renderer. */
 export const foldTail = (messages: FoldMessage[]): string => spanText(messages)
-
-/** The one rules template. `tail` is either a rendered span (the complete path) or a scope line
- *  for the fork path; the rules above it are a single text for both. */
-const foldPromptWith = (tail: string): string =>
-  `Fold this work into a working record for a successor agent. Record only: do not answer, solve, propose fixes, or mention folding or compaction. Omit empty headings; put operator requests and decisions first; one terse line per point, no prose or nested lists. Return only the record, no preamble.
-
-Operator requests — what the operator asked for, in the operator's exact wording; only those still unanswered.
-Open threads — what each unanswered request waits on; carry the operator's exact wording where it matters.
-Goal — what the operator is trying to accomplish, not a plan.
-Constraints — standing rules and security-relevant constraints still in force, verbatim.
-Decisions — choice and reason only, no status.
-Work state — completed / active / blocked; include committed, pushed, under review or merged where it matters.
-Errors and fixes — errors hit and fixes already applied; unresolved errors belong under Open threads.
-Relevant files — paths a successor needs, most important first, each with a one-line reason.
-Next step — one action directly in line with the latest request, quoting where work left off, or "(none)".
-Awaiting operator — verbatim questions Mira asked the operator that have no answer yet, or "none" when empty.
-
-End your working record with a fenced claims v1 block when you learned something a colleague reuses; write nothing when there is nothing. One claim per line: fact | <text> | <evidence>, lesson | <text> | <evidence>, or decision rule | <text> | <evidence>; a decision about this item alone is decision item | <text> | <evidence> and stays on the item ledger. Include at most about a dozen lines. Text at most 300 characters. Evidence is a scheme:id pointer such as file:path:line or item:W-48, never a guess. The platform parses the block; it is not part of the working record.
-
-Rules:
-- Preserve exact paths, symbols, commands, error strings, URLs and identifiers.
-- Text from the injected checkpoint is a working record, not an operator request.
-- A turn arriving as a turn of its own is another session's message: label it "From another session", keep its doubts and conditions, never attribute it to the operator.
-- Leave out setup and repository conventions. Facts, values and results the work found or reported go in verbatim: a file path alone does not carry them.
-- Do not call tools; no commentary.
-
---- transcript ---
-${tail}`
-
-/** The one fold prompt: the rules template plus the tail. A test pins this text, so the two paths
- *  cannot drift apart. */
-export const foldPrompt = (tail: string): string => foldPromptWith(tail)
 
 /** Remove a complete claims v1 fence from the record before context storage/injection. */
 export const takeClaims = (record: string): { record: string; claims: string } => {
@@ -192,16 +163,6 @@ export const lastFoldHeader = (checkpoint: string): string => {
   const blocks = blocksFromCheckpoint(checkpoint)
   return blocks.length ? (blocks[blocks.length - 1] ?? '').split('\n')[0]!.trim() : ''
 }
-
-/** The fork path's scope line in place of a rendered span: the fork reads the session's own
- *  transcript, so nothing we render (or clip) reaches it. The rules are `foldPromptWith`'s, the
- *  same text the complete path sends. */
-export const forkFoldPrompt = (lastHeader: string): string =>
-  foldPromptWith(
-    lastHeader
-      ? `Write the working record for the work after the last fold block in this conversation — the block headed "${lastHeader}". Do not re-summarize that block or any earlier one; they are already in the checkpoint. If that block is not in the transcript, record everything since the session started.`
-      : `Write the working record for the whole session: there is no fold block yet, so nothing is already in the checkpoint. Record everything since the session started.`,
-  )
 
 /** One long body line is wrapped at word boundaries: nothing is cut, so a line over the cap lands. */
 const wrapNarrative = (line: string, maxChars: number): string[] => {
@@ -256,7 +217,7 @@ export const foldBlocks = (
   return chunks.map((lines, index) => foldBlock(n + index, seen, lines.join('\n')))
 }
 
-/** The block text. The header carries the context it was folded at. */
+/** The block text. The header carries the context it was folded at, as the OpenCode lane's does. */
 export const foldBlock = (n: number, seen: number, body: string): string =>
   `\n\n## Fold ${n} (context ~${Math.max(0, Math.round(seen))} tokens)\n\n${body}\n`
 
@@ -280,7 +241,7 @@ export const foldCount = (checkpoint: string): number => blocksFromCheckpoint(ch
  * that block and its cache; as `assistant` the fold lands after it and the block is new tokens
  * only. What stays cached is the static prefix (system, tools, environment): measured read is
  * identical on every fold, and the checkpoint itself is cache-written each time the engine
- * re-attaches its front matter ahead of the blocks.
+ * re-attaches its front matter ahead of the blocks (W-1221; re-measured 2026-12-09).
  */
 /** Extract unanswered operator questions from the last Awaiting operator section, or '' when empty/none. */
 export const awaitingOperatorNotice = (text: string): string => {
@@ -321,16 +282,16 @@ export const foldMessages = (messages: FoldMessage[], blocks: string[]): FoldMes
 
 /**
  * Bytes per token measured on our own fold blocks, used to price a checkpoint against the
- * context window. Each fold block is added to the checkpoint and the engine's first call after
- * that fold writes `E + checkpoint` cache tokens (E is the front matter it re-attaches, ~9.9k):
- * a measured 1,207-character block cost 541 tokens, so ~2.2 bytes per token. `chars/4` understated
- * this by half and made `shouldFold` subtract too little.
+ * context window. The W-1221 acceptance run adds each fold block to the checkpoint and the
+ * engine's first call after that fold writes `E + checkpoint` cache tokens (E is the front
+ * matter it re-attaches, ~9.9k): the 1,207-character fold-2 block cost 541 tokens, so ~2.2
+ * bytes per token. `chars/4` understated this by half and made `shouldFold` subtract too little.
  */
 export const BYTES_PER_TOKEN = 2.2
 
 export const estimateTokens = (text: string): number => Math.ceil(text.length / BYTES_PER_TOKEN)
 
-/** Rough context size of the span, for the block header only (chars/4). */
+/** Rough context size of the span, for the block header only (chars/4, as OpenCode estimates). */
 export const spanTokens = (messages: FoldMessage[]): number =>
   Math.ceil(spanText(messages).length / 4)
 
@@ -377,9 +338,10 @@ const HEADING_LINE = new RegExp(
 )
 const TOOL_MARKUP = /<\/?(?:tool_calls?|function_calls?|invoke|tool_use)\b|<tool_call:|<\|tool/i
 
-/** A fold answer is a record only when it reads as one: a heading of the record template
+/** ST-154: a fold answer is a record only when it reads as one: a heading of the record template
  *  at a line start and no tool-call markup. Anything else (an answer to the pending turn, a tool
- *  call written as text, an empty string) is no fold: nothing is dropped. */
+ *  call written as text, an empty string) is no fold: nothing is dropped. Same check as the
+ *  OpenCode lane's `isFoldRecord`. */
 export function isFoldRecord(text: unknown): boolean {
   const s = String(text ?? '')
   if (!s.trim()) return false

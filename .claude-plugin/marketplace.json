@@ -1,0 +1,11 @@
+{
+  "name": "bayember-context-fold",
+  "owner": { "name": "Bayember" },
+  "plugins": [
+    {
+      "name": "context-fold",
+      "source": "./",
+      "description": "Folds a long Claude Code session into an append-only working record on its own trigger, with no summarizer."
+    }
+  ]
+}

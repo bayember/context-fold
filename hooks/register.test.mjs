@@ -1,7 +1,7 @@
 // Loads the shipped handler: a smoke test that every name `register.ts` uses resolves. The pure
 // builder and the guard are imported directly above; this file fails when the module itself does
-// not load (a handler that names a helper it never imported makes every fold throw while
-// `npm test` stays green).
+// not load (W-1221: the handler named a helper it never imported, so every fold threw while
+// `npm test` stayed green).
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { register as registerLoader } from 'node:module'
@@ -36,7 +36,7 @@ test('register.ts loads and registers both hooks', async () => {
 
 // A fake engine: the `$` calls the plugin makes, with a transcript name that makes the session
 // id predictable. The turn.start handler and the session.compact handler share module state.
-// The disabled marker lives at $XDG_STATE_HOME/mira-fold/<session>/disabled: the fake answers a
+// The disabled marker lives at $XDG_STATE_HOME/context-fold/<session>/disabled: the fake answers a
 // read of that path from `options.marker` and writes the `current` pointer into `calls.pointer`.
 const fake = (session, options = {}) => {
   const calls = { compact: 0, writes: [], prompts: [], models: [], completeArgs: [], forkArgs: [], pointer: null, submits: [], files: {}, nexts: 0 }
@@ -91,7 +91,7 @@ const fake = (session, options = {}) => {
         return options.checkpoint ?? ''
       },
       write: async (file, text) => {
-        if (String(file).endsWith('/mira-fold/current')) {
+        if (String(file).endsWith('/context-fold/current')) {
           calls.pointer = text
           return
         }
@@ -113,7 +113,7 @@ const fake = (session, options = {}) => {
   return { $, calls }
 }
 
-const defaultEnv = { MIRA_FOLD: '1', HOME: '/tmp/home', MIRA_FOLD_AT: '1' }
+const defaultEnv = { CONTEXT_FOLD: '1', HOME: '/tmp/home', CONTEXT_FOLD_AT: '1' }
 
 const load = async () => {
   const handlers = new Map()
@@ -138,7 +138,7 @@ test('the lane logs one setup line per session with the effective foldAt (W-1251
     const realError = console.error
     console.error = (line) => lines.push(String(line))
     try {
-      const { $ } = fake(session, { env: { MIRA_FOLD: '1', HOME: '/tmp/home', MIRA_FOLD_AT: foldAtEnv }, ...options })
+      const { $ } = fake(session, { env: { CONTEXT_FOLD: '1', HOME: '/tmp/home', CONTEXT_FOLD_AT: foldAtEnv }, ...options })
       await turn($, { turn: 1 }, next)
       await turn($, { turn: 2 }, next)  // the same session never logs a second setup line
     } finally {
@@ -177,24 +177,24 @@ test('ST-118: one line reports default, disabled, and env switch sources', async
   }
   // Env set: the override wins even with a marker present.
   assert.deepEqual(
-    await lineFor('switch-env', { marker: true, env: { MIRA_FOLD: '1', MIRA_FOLD_AT: undefined, HOME: '/tmp/home' } }),
+    await lineFor('switch-env', { marker: true, env: { CONTEXT_FOLD: '1', CONTEXT_FOLD_AT: undefined, HOME: '/tmp/home' } }),
     ['setup session=switch-env foldAt=' + FOLD_AT + ' enabled=true source=env'],
   )
   // Disabled marker opts out; absent marker defaults on.
-  assert.deepEqual(await lineFor('switch-marker', { marker: true, env: { MIRA_FOLD: undefined, MIRA_FOLD_AT: undefined, HOME: '/tmp/home' } }), [
+  assert.deepEqual(await lineFor('switch-marker', { marker: true, env: { CONTEXT_FOLD: undefined, CONTEXT_FOLD_AT: undefined, HOME: '/tmp/home' } }), [
     'setup session=switch-marker foldAt=' + FOLD_AT + ' enabled=false source=disabled',
   ])
   // Nothing set: default on.
-  assert.deepEqual(await lineFor('switch-none', { env: { MIRA_FOLD: undefined, MIRA_FOLD_AT: undefined, HOME: '/tmp/home' } }), [
+  assert.deepEqual(await lineFor('switch-none', { env: { CONTEXT_FOLD: undefined, CONTEXT_FOLD_AT: undefined, HOME: '/tmp/home' } }), [
     'setup session=switch-none foldAt=' + FOLD_AT + ' enabled=true source=default',
   ])
 })
 
-test('ST-118: MIRA_FOLD=0 folds nothing and writes no checkpoint', async () => {
+test('ST-118: CONTEXT_FOLD=0 folds nothing and writes no checkpoint', async () => {
   const handlers = await load()
   const turn = handlers.get('turn.start')
   const compact = handlers.get('session.compact')
-  const { $, calls } = fake('off-session', { env: { MIRA_FOLD: '0', MIRA_FOLD_AT: undefined, HOME: '/tmp/home' } })
+  const { $, calls } = fake('off-session', { env: { CONTEXT_FOLD: '0', CONTEXT_FOLD_AT: undefined, HOME: '/tmp/home' } })
   const messages = [{ role: 'user', text: 'goal' }, { role: 'user', text: 'KEY FACT: x' }]
   // Both handlers return the event unchanged and neither queues nor writes.
   assert.deepEqual(await turn($, { turn: 1 }, next), { passed: { turn: 1 } })
@@ -203,7 +203,7 @@ test('ST-118: MIRA_FOLD=0 folds nothing and writes no checkpoint', async () => {
   assert.deepEqual(await compact($, { trigger: 'fold', messages }, next), { passed: { trigger: 'fold', messages } })
   assert.equal(calls.writes.length, 0, 'no checkpoint write')
   assert.equal(calls.prompts.length, 0, 'no model call')
-  assert.equal(calls.pointer, 'off-session\n', 'the pointer is written once so the switch can find it')
+  assert.equal(calls.pointer, null, 'a core-only install writes no pointer')
 })
 
 test('W-1262: a mid-session marker turns folding on at the next handler call', async () => {
@@ -214,17 +214,17 @@ test('W-1262: a mid-session marker turns folding on at the next handler call', a
   let marker = true
   const { $, calls } = fake('toggle-session', {
     tokens: 5000,
-    env: { MIRA_FOLD: undefined, HOME: '/tmp/home', MIRA_FOLD_AT: '1' },
+    env: { CONTEXT_FOLD: undefined, HOME: '/tmp/home', CONTEXT_FOLD_AT: '1' },
     get marker() {
       return marker
     },
   })
   await turn($, { turn: 1 }, next)
   assert.equal(calls.compact, 0, 'disabled marker prevents fold')
-  marker = false // the disabled marker removed: folding on
+  marker = false // `m fold on`
   await turn($, { turn: 2 }, next)
   assert.equal(calls.compact, 1, 'the next turn folds, with no restart and no stale cache')
-  marker = true // the disabled marker present: folding off
+  marker = true // `m fold off`
   assert.deepEqual(await turn($, { turn: 3 }, next), { passed: { turn: 3 } })
   assert.equal(calls.compact, 1, 'off stops the trigger again')
 })
@@ -265,7 +265,7 @@ test('a queued fold is refused a second time until it lands, and a refused turn 
   assert.equal(calls.compact, 2)
 })
 
-test('ST-135: MIRA_FOLD_AT is the trigger, read on every call, and an invalid value falls back', async () => {
+test('ST-135: CONTEXT_FOLD_AT is the trigger, read on every call, and an invalid value falls back', async () => {
   const handlers = await load()
   const turn = handlers.get('turn.start')
   const compact = handlers.get('session.compact')
@@ -273,7 +273,7 @@ test('ST-135: MIRA_FOLD_AT is the trigger, read on every call, and an invalid va
   const { $, calls } = fake('at-session', {
     tokens: 5000,
     summary: 'Work state — Did the work.',
-    env: { MIRA_FOLD: '1', HOME: '/tmp/home', get MIRA_FOLD_AT() { return value } },
+    env: { CONTEXT_FOLD: '1', HOME: '/tmp/home', get CONTEXT_FOLD_AT() { return value } },
   })
   const realError = console.error
   console.error = () => undefined
@@ -347,7 +347,7 @@ test("Claude Code's own compaction runs native; an auto one starts a new checkpo
   const messages = [{ role: 'user', text: 'auto' }]
   const { $, calls } = fake('auto-session', { checkpoint: '## Fold 1 (context ~1 tokens)\n\nr\n' })
   assert.deepEqual(await compact($, { trigger: 'auto', messages }, next), { passed: { trigger: 'auto', messages } })
-  const dir = '/tmp/home/.local/state/mira/fold/auto-session'
+  const dir = '/tmp/home/.local/state/context-fold/auto-session'
   assert.equal(calls.files[`${dir}/checkpoint.md`], '')
   assert.equal(calls.files[`${dir}/floor`], 'reset\n')
   assert.ok(Object.keys(calls.files).some((f) => /checkpoint\.\d+\.md$/.test(f)), 'old epoch kept')
@@ -366,8 +366,8 @@ test('the floor: missing, it is recorded and nothing folds; then foldAt counts a
   const handlers = await load()
   const turn = handlers.get('turn.start')
   const compact = handlers.get('session.compact')
-  const env = { MIRA_FOLD: '1', HOME: '/tmp/home', MIRA_FOLD_AT: '1000' }
-  const floorFile = '/tmp/home/.local/state/mira/fold/floor-session/floor'
+  const env = { CONTEXT_FOLD: '1', HOME: '/tmp/home', CONTEXT_FOLD_AT: '1000' }
+  const floorFile = '/tmp/home/.local/state/context-fold/floor-session/floor'
   const run = fake('floor-session', { env, floor: null, tokens: 40_000, noSubmit: true })
   await turn(run.$, {}, next)
   assert.equal(run.calls.compact, 0)
@@ -763,21 +763,19 @@ test('ST-137: with no block the fork prompt scopes to the session start', async 
   assert.ok(!prompt.includes('first work'), 'the span is not embedded')
 })
 
-test('ST-118: MIRA_SUBAGENT=1 writes no claims sidecar', async () => {
+test('ST-217: a core-only install strips the claims fence and writes no sidecar', async () => {
   const handlers = await load()
   const compact = handlers.get('session.compact')
-  const stateHome = mkdtempSync(path.join(tmpdir(), 'mira-subagent-claims-'))
-  try {
-    const { $ } = fake('subagent-claims', {
-      env: { XDG_STATE_HOME: stateHome, MIRA_SUBAGENT: '1' },
-      summary: 'Work state — Did work.\n\n```claims v1\nfact | Subagent fact | file:a.py:1\n```',
-    })
-    const messages = [{ role: 'user', text: 'goal' }, { role: 'assistant', text: 'work' }]
-    await compact($, { trigger: 'fold', messages }, next)
-    assert.equal(existsSync(path.join(stateHome, 'mira-fold', 'subagent-claims', 'claims')), false)
-  } finally {
-    rmSync(stateHome, { recursive: true, force: true })
-  }
+  const { $, calls } = fake('claims-block', {
+    summary: 'Work state — Did work.\n\n```claims v1\nfact | Reusable fact | file:a.py:4\n```',
+  })
+  // A span wide enough that the whole record lands in one block (the 15-percent cap grows with it).
+  const messages = [{ role: 'user', text: 'goal' }, { role: 'user', text: 'x'.repeat(3_000) }, { role: 'assistant', text: 'work' }]
+  await compact($, { trigger: 'fold', messages }, next)
+  assert.ok(calls.writes[0].includes('Did work.'), 'the record still lands')
+  assert.equal(calls.writes[0].includes('claims v1'), false, 'the fence is not part of the record')
+  // The claims sidecar is a deployment feature (`claims: true` in its extension); the core has none.
+  assert.equal(Object.keys(calls.files).some((file) => file.includes('/claims/')), false, 'no sidecar')
 })
 
 test('hooks modules import only their own files and claude-code (CC loader rule)', async () => {

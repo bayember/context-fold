@@ -10,12 +10,16 @@ a successor agent — operator requests still open, goal, constraints, decisions
 and fixes, relevant files, next step — written by a model call and copied from nothing: no line of
 the conversation, and nothing inside a tool result, can pose as a recorded decision.
 
+The same fold prompt is sent by this plugin and by the OpenCode lane
+([`opencode-context-fold`](https://github.com/bayember/opencode-context-fold)); both load it from
+one shared module, so the rules cannot drift apart.
+
 ## What it does
 
 - **`turn.start`** reads the session's context usage. With no floor yet (or a reset one) it records
   the context as the floor and does not fold, so the fixed prompt (system, tools, instructions) and
-  the records never count toward the trigger. Once the context has grown `MIRA_FOLD_AT` tokens above
-  the floor, it runs `$.command.run({ command: 'compact', args: 'fold' })` — no keystroke, no
+  the records never count toward the trigger. Once the context has grown `CONTEXT_FOLD_AT` tokens
+  above the floor, it runs `$.command.run({ command: 'compact', args: 'fold' })` — no keystroke, no
   `/compact` typed. One fold per session at a time: a second turn that arrives before the first fold
   lands is refused, so the compaction is never queued twice.
 - **`session.compact`** with that non-native trigger writes the fold. It first asks the session model
@@ -43,52 +47,48 @@ folds away with the rest.
 ## Install
 
 The plugin is loaded through its manifest, `.claude-plugin/plugin.json`, and exposes two hooks from
-`hooks/hooks.json` (`{"modules": ["./register.ts"]}`).
-
-To install from a Claude Code plugin marketplace, add a marketplace whose entry for `context-fold`
-points at this directory, then install the plugin from it:
+`hooks/hooks.json` (`{"modules": ["./register.ts"]}`). The repository is also its own marketplace
+(`.claude-plugin/marketplace.json`), so two commands install it from a clean machine:
 
 ```
-/plugin marketplace add <owner>/<repo>     # a repo carrying .claude-plugin/marketplace.json
-/plugin install context-fold@<marketplace>
+/plugin marketplace add bayember/context-fold
+/plugin install context-fold@bayember-context-fold
 ```
 
-The marketplace entry names the plugin and its source directory; `.claude-plugin/plugin.json` is the
-manifest Claude Code reads for the plugin itself. A marketplace file for publishing this directory as
-a one-plugin repo looks like:
-
-```json
-{
-  "name": "bayember-context-fold",
-  "owner": { "name": "Bayember" },
-  "plugins": [{ "name": "context-fold", "source": "./" }]
-}
-```
+The hooks are TypeScript and Node runs them directly, so the machine needs **Node 22.18 or newer**
+on `PATH` (Node strips the types; nothing is compiled).
 
 ## Configuration
 
 | Name | Default | Meaning |
 | --- | --- | --- |
-| `MIRA_FOLD` | unset | `1` forces folding on; `0` forces it off |
-| `MIRA_FOLD_AT` | `40000` | Fold once `context.tokens - floor` reaches this; a positive integer overrides it on every handler call, anything else falls back to `40000` |
-| `MIRA_SUBAGENT` | unset | `1` opts out (no folding, no claims sidecar) |
-| disabled marker | absent | `$XDG_STATE_HOME/mira-fold/<session>/disabled` — its presence turns folding off for that session; removing it turns folding back on |
+| `CONTEXT_FOLD` | unset | `1` forces folding on; `0` forces it off |
+| `CONTEXT_FOLD_AT` | `40000` | Fold once `context.tokens - floor` reaches this; a positive integer overrides it on every handler call, anything else falls back to `40000` |
+| `CONTEXT_FOLD_SUBAGENT` | unset | `1` opts out (no folding) |
+| disabled marker | absent | `$XDG_STATE_HOME/context-fold/<session>/disabled` — its presence turns folding off for that session; removing it turns folding back on |
 
-`XDG_STATE_HOME` defaults to `$HOME/.local/state`. Every gate is read on each handler call, never
-cached, so a change reaches the next turn with no restart. The plugin also writes
-`$XDG_STATE_HOME/mira-fold/current` (one line, the last session id) so a script can find the session
-it should mark. Nothing is read at register time: the plugin sandbox offers no environment then,
-only inside a handler.
+Folding is on by default: a session with no switch env and no marker folds once its context grows
+past the threshold. `XDG_STATE_HOME` defaults to `$HOME/.local/state`. Every gate is read on each
+handler call, never cached, so a change reaches the next turn with no restart. Nothing is read at
+register time: the plugin sandbox offers no environment then, only inside a handler.
 
 ### State on disk
 
-- `$HOME/.local/state/mira/fold/<session-id>/checkpoint.md` — one append-only file per session.
-- `$HOME/.local/state/mira/fold/<session-id>/floor` — the context measured after the last fold or
-  native compaction; the string `reset` makes the next turn record a new floor.
-- `$HOME/.local/state/mira/fold/<session-id>/checkpoint.<ms>.md` — an older epoch, kept after an
+- `$HOME/.local/state/context-fold/<session-id>/checkpoint.md` — one append-only file per session.
+- `$HOME/.local/state/context-fold/<session-id>/floor` — the context measured after the last fold
+  or native compaction; the string `reset` makes the next turn record a new floor.
+- `$HOME/.local/state/context-fold/<session-id>/checkpoint.<ms>.md` — an older epoch, kept after an
   `auto` compaction.
-- `$XDG_STATE_HOME/mira-fold/<session-id>/disabled` — the opt-out marker.
-- `$XDG_STATE_HOME/mira-fold/<session-id>/claims/<n>.txt` — the claims a fold model returned, if any.
+- `$XDG_STATE_HOME/context-fold/<session-id>/disabled` — the opt-out marker.
+
+### Customising it
+
+`hooks/fold-config.mjs` reads an optional `hooks/extension.mjs` beside it and overlays whatever that
+file exports onto the defaults above. A fork that needs its own env names, state directories, an
+extra record section in the prompt, a claims sidecar or a current-session pointer fills that file
+in; the shipped copy is empty, so this release runs on the generic configuration. The core never
+names a deployment, and no deployment configuration is published here — the maintainers' own
+(private) hook setup lives in their working repository, not in this plugin.
 
 ## Tests
 

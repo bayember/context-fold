@@ -4,6 +4,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import * as fold from './fold.ts'
+// The shared prompt module, the generic config and the optional extension beside them: the prompt a
+// session sends is these three together (ST-217). The extension ships empty, so the core's defaults
+// are what a plain install runs on.
+import { RECORD_SECTIONS } from './fold-prompt.mjs'
+import { foldConfig } from './fold-config.mjs'
+import * as extension from './extension.mjs'
 import {
   BYTES_PER_TOKEN,
   appendFold,
@@ -29,9 +35,11 @@ import {
   spanTokens,
 } from './fold.ts'
 
-// A literal copy of the shipped prompt text (`foldPrompt` in `fold.ts`). It is pinned here so an
-// edit to the template fails a test instead of silently changing what the fold model is told.
-const OPENCODE_PROMPT = `Fold this work into a working record for a successor agent. Record only: do not answer, solve, propose fixes, or mention folding or compaction. Omit empty headings; put operator requests and decisions first; one terse line per point, no prose or nested lists. Return only the record, no preamble.
+// The prompt this lane sends, byte for byte (ST-217). The rules text lives in one shared module
+// (`./fold-prompt.mjs`, loaded by this lane and the OpenCode one) and a deployment's own record
+// section comes from its extension module (`./extension.mjs`); this literal is the whole text a
+// session sends, so a drift in the shared module fails here.
+const PROMPT = `Fold this work into a working record for a successor agent. Record only: do not answer, solve, propose fixes, or mention folding or compaction. Omit empty headings; put operator requests and decisions first; one terse line per point, no prose or nested lists. Return only the record, no preamble.
 
 Operator requests — what the operator asked for, in the operator's exact wording; only those still unanswered.
 Open threads — what each unanswered request waits on; carry the operator's exact wording where it matters.
@@ -42,7 +50,6 @@ Work state — completed / active / blocked; include committed, pushed, under re
 Errors and fixes — errors hit and fixes already applied; unresolved errors belong under Open threads.
 Relevant files — paths a successor needs, most important first, each with a one-line reason.
 Next step — one action directly in line with the latest request, quoting where work left off, or "(none)".
-Awaiting operator — verbatim questions Mira asked the operator that have no answer yet, or "none" when empty.
 
 End your working record with a fenced claims v1 block when you learned something a colleague reuses; write nothing when there is nothing. One claim per line: fact | <text> | <evidence>, lesson | <text> | <evidence>, or decision rule | <text> | <evidence>; a decision about this item alone is decision item | <text> | <evidence> and stays on the item ledger. Include at most about a dozen lines. Text at most 300 characters. Evidence is a scheme:id pointer such as file:path:line or item:W-48, never a guess. The platform parses the block; it is not part of the working record.
 
@@ -55,6 +62,22 @@ Rules:
 
 --- transcript ---
 TAIL`
+
+test('the config is generic; the extension beside it overlays only what it names', () => {
+  const generic = foldConfig(null, { harness: 'claude' })
+  assert.equal(generic.environment.on, 'CONTEXT_FOLD')
+  assert.equal(generic.environment.at, 'CONTEXT_FOLD_AT')
+  assert.equal(generic.environment.subagent, 'CONTEXT_FOLD_SUBAGENT')
+  assert.equal(generic.stateDir, 'context-fold')
+  assert.equal(generic.recordDir, 'context-fold')
+  assert.deepEqual(generic.promptSections, [])
+  assert.equal(generic.claims, false, 'no sidecar by default')
+  assert.equal(generic.current, false, 'no pointer by default')
+  // This tree's extension ships empty: it leaves every default in place and the lane keeps its
+  // harness. A deployment fills the same file in; the core never names one.
+  assert.deepEqual(CONFIG, generic)
+  assert.equal(CONFIG.harness, 'claude')
+})
 
 const conversation = () => [
   { role: 'user', text: 'Fold a long debugging session.' },
@@ -71,10 +94,17 @@ const conversation = () => [
   { role: 'user', text: 'KEY FACT: the port is 4097\nDECISION: keep the checkpoint append-only' },
 ]
 
-test('the prompt is byte-identical to the OpenCode lane\'s, so the two cannot drift', () => {
+const CONFIG = foldConfig(extension, { harness: 'claude' })
+
+test('the lane sends the one pinned prompt', () => {
   const tail = 'TAIL'
-  assert.equal(foldPrompt(tail), OPENCODE_PROMPT)
-  assert.ok(foldPrompt(tail).includes('--- transcript ---'))
+  assert.equal(foldPrompt(tail), PROMPT)
+  assert.equal(foldPrompt(tail, CONFIG.promptSections), PROMPT, 'the extension ships no extra section')
+  assert.ok(PROMPT.includes('--- transcript ---'))
+  // The nine shared sections, in order; a deployment's own section would append after them.
+  const headings = (text) => text.split('\n').filter((line) => /^[A-Z][^—]*— /.test(line))
+  assert.equal(headings(PROMPT).length, 9)
+  assert.deepEqual(headings(PROMPT), [...RECORD_SECTIONS, ...CONFIG.promptSections])
 })
 
 test('the span is rendered with roles, tool calls and results, and sent whole', () => {
@@ -224,7 +254,7 @@ test('message 0 is untouched and every fold block is an assistant message', () =
 })
 
 test('the checkpoint estimate uses the measured bytes per token, not chars/4', () => {
-  // Measured on our own acceptance run: the 1,207-character fold-2 block
+  // Measured on the W-1221 acceptance run (`fix4`, head db092f9e): the 1,207-character fold-2 block
   // added 541 cache-write tokens, and the 7,493-byte six-block checkpoint about 3,413 tokens.
   assert.equal(BYTES_PER_TOKEN, 2.2)
   assert.equal(estimateTokens('x'.repeat(1_207)), 549)
@@ -295,7 +325,7 @@ test('a span over the window folds in ordered chunks at message boundaries, noth
       `${spanText(chunk.messages)}\n\n(part ${index + 1} of ${chunks.length})`,
       'the chunk is the whole rendered messages plus the part note',
     )
-    // No output cap is sent: the window buys span + prompt only.
+    // No output cap is sent (W-1246): the window buys span + prompt only.
     const tokens = Math.ceil((templateChars + chunk.tail.length) / 4)
     assert.ok(tokens <= 6_000, `chunk ${index + 1} fits its window: ${tokens} tokens`)
   })
